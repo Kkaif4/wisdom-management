@@ -18,6 +18,9 @@ import {
   Download,
   Printer,
   ArrowLeftRight,
+  Trash2,
+  AlertTriangle,
+  X,
 } from "lucide-react";
 import { useRouter, useSearchParams, usePathname } from "next/navigation";
 import { Pagination } from "@/components/shared/Pagination";
@@ -86,6 +89,8 @@ export function ReceiptsClient({
   const [printingReceipt, setPrintingReceipt] = useState<Receipt | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [receiptToDelete, setReceiptToDelete] = useState<Receipt | null>(null);
 
   useEffect(() => {
     setSearchVal(filters.query);
@@ -198,6 +203,31 @@ export function ReceiptsClient({
       onAfterPrint: () => setPrintingReceipt(null),
       onError: () => setPrintingReceipt(null),
     });
+  };
+
+  const handleDeleteReceipt = async () => {
+    if (!receiptToDelete || deletingId) return;
+    const target = receiptToDelete;
+    setDeletingId(target.id);
+    try {
+      const res = await fetch(`/api/receipts/${target.id}`, {
+        method: "DELETE",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to delete receipt");
+      }
+      showToast(
+        `Receipt #${target.receiptNumber} deleted and balances reversed`,
+        "success",
+      );
+      setReceiptToDelete(null);
+      router.refresh();
+    } catch (err: any) {
+      showToast(err.message || "Failed to delete receipt", "error");
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   return (
@@ -410,60 +440,74 @@ export function ReceiptsClient({
                       </div>
                     </td>
                     <td className="px-8 py-5 text-right">
-                      <PermissionGate permission="PRINT_RECEIPT">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <PermissionGate permission="PRINT_RECEIPT">
+                          <button
+                            onClick={() => handlePrint(r)}
+                            className="p-2 rounded-xl bg-primary/10 text-primary hover:bg-primary hover:text-white transition-all active:scale-95"
+                            title="Print Receipt"
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                          </button>
+                        </PermissionGate>
+                        {r.status === "ACTIVE" && (
+                          <button
+                            onClick={async () => {
+                              if (switchingId || deletingId) return;
+                              setSwitchingId(r.id);
+                              if (!r.id) {
+                                showToast(
+                                  "Receipt ID is missing. Cannot switch account.",
+                                  "error",
+                                );
+                                setSwitchingId(null);
+                                return;
+                              }
+                              try {
+                                const res = await fetch(
+                                  `/api/receipts/${r.id}/switch-account`,
+                                  { method: "POST" },
+                                );
+                                const data = await res.json();
+                                if (!res.ok) throw new Error(data.error);
+                                showToast(
+                                  `Receipt ${r.receiptNumber} switched to ${r.paymentMode === "CASH" ? "BANK" : "CASH"}`,
+                                  "success",
+                                );
+                                router.refresh();
+                              } catch (err: any) {
+                                showToast(
+                                  err.message || "Failed to switch account",
+                                  "error",
+                                );
+                              } finally {
+                                setSwitchingId(null);
+                              }
+                            }}
+                            disabled={switchingId === r.id || deletingId === r.id}
+                            className="p-2 rounded-xl bg-amber-500/10 text-amber-600 hover:bg-amber-500 hover:text-white transition-all active:scale-95 disabled:opacity-50"
+                            title={`Switch to ${r.paymentMode === "CASH" ? "BANK" : "CASH"}`}
+                          >
+                            {switchingId === r.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <ArrowLeftRight className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        )}
                         <button
-                          onClick={() => handlePrint(r)}
-                          className="p-2 rounded-xl bg-primary/10 text-primary hover:bg-primary hover:text-white transition-all active:scale-95"
-                          title="Print Receipt"
+                          onClick={() => setReceiptToDelete(r)}
+                          disabled={deletingId === r.id || switchingId === r.id}
+                          className="p-2 rounded-xl bg-rose-500/10 text-rose-600 hover:bg-rose-600 hover:text-white transition-all active:scale-95 disabled:opacity-50"
+                          title="Delete Receipt"
                         >
-                          <Printer className="h-3.5 w-3.5" />
-                        </button>
-                      </PermissionGate>
-                      {r.status === "ACTIVE" && (
-                        <button
-                          onClick={async () => {
-                            if (switchingId) return;
-                            setSwitchingId(r.id);
-                            if (!r.id) {
-                              showToast(
-                                "Receipt ID is missing. Cannot switch account.",
-                                "error",
-                              );
-                              setSwitchingId(null);
-                              return;
-                            }
-                            try {
-                              const res = await fetch(
-                                `/api/receipts/${r.id}/switch-account`,
-                                { method: "POST" },
-                              );
-                              const data = await res.json();
-                              if (!res.ok) throw new Error(data.error);
-                              showToast(
-                                `Receipt ${r.receiptNumber} switched to ${r.paymentMode === "CASH" ? "BANK" : "CASH"}`,
-                                "success",
-                              );
-                              router.refresh();
-                            } catch (err: any) {
-                              showToast(
-                                err.message || "Failed to switch account",
-                                "error",
-                              );
-                            } finally {
-                              setSwitchingId(null);
-                            }
-                          }}
-                          disabled={switchingId === r.id}
-                          className="p-2 rounded-xl bg-amber-500/10 text-amber-600 hover:bg-amber-500 hover:text-white transition-all active:scale-95 disabled:opacity-50"
-                          title={`Switch to ${r.paymentMode === "CASH" ? "BANK" : "CASH"}`}
-                        >
-                          {switchingId === r.id ? (
+                          {deletingId === r.id ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
                           ) : (
-                            <ArrowLeftRight className="h-3.5 w-3.5" />
+                            <Trash2 className="h-3.5 w-3.5" />
                           )}
                         </button>
-                      )}
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -485,6 +529,95 @@ export function ReceiptsClient({
           onClose={() => setShowEntry(false)}
           onSuccess={() => router.refresh()}
         />
+      )}
+
+      {/* Delete Receipt Confirmation Modal */}
+      {receiptToDelete && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-[60] animate-in fade-in duration-200">
+          <div className="bg-card border shadow-2xl rounded-3xl max-w-md w-full overflow-hidden animate-in zoom-in-95 duration-200">
+            <div className="p-6 border-b bg-rose-500/5 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="h-10 w-10 rounded-xl bg-rose-500/15 text-rose-600 flex items-center justify-center">
+                  <AlertTriangle className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold tracking-tight text-foreground">
+                    Delete Receipt
+                  </h3>
+                  <p className="text-xs text-muted-foreground font-medium">
+                    Permanent reversal &amp; ledger cleanup
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(deletingId)}
+                onClick={() => setReceiptToDelete(null)}
+                className="p-2 hover:bg-muted rounded-full transition-colors text-muted-foreground disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                Are you sure you want to delete receipt{" "}
+                <span className="font-mono font-bold text-foreground">
+                  #{receiptToDelete.receiptNumber}
+                </span>
+                ? This will completely remove its ledger entry and reverse all
+                associated amounts.
+              </p>
+
+              <div className="rounded-2xl border border-border/60 bg-muted/30 p-4 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground font-medium">Student</span>
+                  <span className="font-bold text-foreground">
+                    {receiptToDelete.studentName}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground font-medium">Category</span>
+                  <span className="font-bold text-foreground">
+                    {receiptToDelete.category}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground font-medium">Account</span>
+                  <span className="font-bold text-foreground">
+                    {receiptToDelete.paymentMode}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between pt-1 border-t border-border/50">
+                  <span className="text-muted-foreground font-medium">Amount Reversed</span>
+                  <span className="font-mono font-black text-rose-600 text-sm">
+                    {fmt(receiptToDelete.amount)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-4 sm:p-6 border-t bg-muted/20 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                disabled={Boolean(deletingId)}
+                onClick={() => setReceiptToDelete(null)}
+                className="px-4 py-2.5 rounded-xl border border-border/60 text-xs font-bold text-foreground hover:bg-muted transition-all disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingId)}
+                onClick={handleDeleteReceipt}
+                className="px-5 py-2.5 rounded-xl bg-rose-600 text-white text-xs font-bold shadow-lg shadow-rose-600/20 hover:bg-rose-700 transition-all active:scale-95 disabled:opacity-50 flex items-center gap-2"
+              >
+                {deletingId && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {deletingId ? "Deleting..." : "Delete Permanently"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Hidden Print Area */}

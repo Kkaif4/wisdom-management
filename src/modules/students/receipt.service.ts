@@ -227,6 +227,154 @@ export class ReceiptService {
   }
 
   /**
+   * Hard-deletes a receipt, removes all linked ledger entries, reverses enrollment
+   * totalPaid (when active & tuition-affecting), and recalculates account balances.
+   */
+  static async deleteReceipt(params: {
+    receiptId: string;
+    organizationId: string;
+  }) {
+    const { receiptId, organizationId } = params;
+
+    return await prisma.$transaction(
+      async (tx) => {
+        const receipt = await tx.receipt.findUnique({
+          where: { id: receiptId },
+          include: {
+            incomeCategory: { select: { affectsTuition: true } },
+            studentEnrollment: { select: { id: true, totalPaid: true } },
+            transactions: { select: { id: true, impactedAccount: true } },
+          },
+        });
+
+        if (!receipt || receipt.organizationId !== organizationId) {
+          throw new Error("Receipt not found");
+        }
+
+        // Track every account touched by this receipt's ledger rows (plus paymentMode fallback)
+        const impactedAccounts = new Set<"CASH" | "BANK">();
+        impactedAccounts.add(receipt.paymentMode === "CASH" ? "CASH" : "BANK");
+        for (const t of receipt.transactions) {
+          impactedAccounts.add(t.impactedAccount === "CASH" ? "CASH" : "BANK");
+        }
+
+        // 1. Reverse StudentEnrollment totalPaid if receipt was ACTIVE and affects tuition
+        if (receipt.status === ReceiptStatus.ACTIVE) {
+          const shouldAffectTuition = receipt.incomeCategoryId
+            ? (receipt.incomeCategory?.affectsTuition ?? false)
+            : [
+                "Tuition Fee",
+                "Student Dues",
+                "Previous Fee",
+                "Previous Tuition Fee",
+              ].includes(receipt.category);
+
+          if (shouldAffectTuition && receipt.studentEnrollment) {
+            const currentPaid = new Prisma.Decimal(
+              receipt.studentEnrollment.totalPaid,
+            );
+            const nextPaid = currentPaid.minus(receipt.amount);
+            await tx.studentEnrollment.update({
+              where: { id: receipt.studentEnrollmentId },
+              data: {
+                totalPaid: nextPaid.isNegative()
+                  ? new Prisma.Decimal(0)
+                  : nextPaid,
+              },
+            });
+          }
+        }
+
+        // 2. Delete all TransactionHistory (ledger) rows linked to this receipt
+        await tx.transactionHistory.deleteMany({
+          where: {
+            receiptId: receipt.id,
+            organizationId,
+          },
+        });
+
+        // 3. Delete the Receipt itself
+        await tx.receipt.delete({
+          where: { id: receipt.id },
+        });
+
+        // 4. Recalculate running balanceAfter for impacted account(s) and sync Org balances
+        const org = await tx.organization.findUniqueOrThrow({
+          where: { id: organizationId },
+          select: {
+            openingCashBalance: true,
+            openingBankBalance: true,
+          },
+        });
+
+        const orgBalanceUpdate: Record<string, any> = {};
+
+        for (const account of impactedAccounts) {
+          let running = new Prisma.Decimal(
+            account === "CASH"
+              ? org.openingCashBalance
+              : org.openingBankBalance,
+          );
+
+          const remainingTxs = await tx.transactionHistory.findMany({
+            where: {
+              organizationId,
+              impactedAccount: account,
+            },
+            orderBy: [{ date: "asc" }, { createdAt: "asc" }],
+            select: {
+              id: true,
+              debitAmount: true,
+              creditAmount: true,
+              balanceAfter: true,
+            },
+          });
+
+          for (const row of remainingTxs) {
+            running = running
+              .plus(new Prisma.Decimal(row.debitAmount))
+              .minus(new Prisma.Decimal(row.creditAmount));
+
+            if (!new Prisma.Decimal(row.balanceAfter).equals(running)) {
+              await tx.transactionHistory.update({
+                where: { id: row.id },
+                data: { balanceAfter: running },
+              });
+            }
+          }
+
+          if (account === "CASH") {
+            orgBalanceUpdate.currentCashBalance = running;
+          } else {
+            orgBalanceUpdate.currentBankBalance = running;
+          }
+        }
+
+        const totalRemainingTx = await tx.transactionHistory.count({
+          where: { organizationId },
+        });
+        if (totalRemainingTx === 0) {
+          orgBalanceUpdate.isFirstTransactionDone = false;
+        }
+
+        await tx.organization.update({
+          where: { id: organizationId },
+          data: orgBalanceUpdate,
+        });
+
+        return {
+          deletedId: receipt.id,
+          receiptNumber: receipt.receiptNumber,
+        };
+      },
+      {
+        maxWait: 15000,
+        timeout: 20000,
+      },
+    );
+  }
+
+  /**
    * Lists receipts with enrollment and student context.
    */
   static async listReceipts(organizationId: string) {
