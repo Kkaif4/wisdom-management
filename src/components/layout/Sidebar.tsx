@@ -210,6 +210,7 @@ export const Sidebar = React.memo(function Sidebar({
                 <Link
                   key={item.href}
                   href={item.href}
+                  prefetch={false}
                   onClick={() => onClose?.()}
                   className={`group flex items-center justify-between rounded-xl px-4 py-3 text-sm transition-all duration-200 ${
                     isActive
@@ -258,6 +259,7 @@ export const Sidebar = React.memo(function Sidebar({
                         <Link
                           key={item.href}
                           href={item.href}
+                          prefetch={false}
                           onClick={() => onClose?.()}
                           className={`block rounded-lg px-4 py-2 text-xs transition-all duration-200 ${
                             isActive
@@ -279,6 +281,7 @@ export const Sidebar = React.memo(function Sidebar({
             <div className="h-px bg-border/50 w-full mb-8" />
             <Link
               href="/dashboard/profile"
+              prefetch={false}
               onClick={() => onClose?.()}
               className={`group flex items-center gap-3 px-4 py-3 text-sm rounded-xl transition-all ${
                 pathname === "/dashboard/profile"
@@ -291,6 +294,7 @@ export const Sidebar = React.memo(function Sidebar({
             </Link>
             <Link
               href="/dashboard/settings"
+              prefetch={false}
               onClick={() => onClose?.()}
               className={`group flex items-center gap-3 px-4 py-3 text-sm rounded-xl transition-all ${
                 pathname === "/dashboard/settings"
