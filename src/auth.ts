@@ -90,7 +90,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           if (error instanceof AuthenticationError) {
             throw error;
           }
-          return null;
+          console.error("[AUTH] Unexpected error during authorize:", error);
+          throw error;
         }
       },
     }),
