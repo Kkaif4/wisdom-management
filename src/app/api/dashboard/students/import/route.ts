@@ -12,6 +12,8 @@ interface ImportRow {
   className: string;
   divisionName?: string;
   totalFeesAssigned?: number;
+  previousFees?: number;
+  previousFee?: number;
   discount?: number;
   totalPaid?: number;
 
@@ -129,6 +131,7 @@ export async function POST(req: Request) {
 
     const skipped: { name: string; reason: string }[] = [];
     let created = 0;
+    let updated = 0;
 
     for (const row of rows) {
       const name = row.name?.trim();
@@ -145,17 +148,11 @@ export async function POST(req: Request) {
         skipped.push({ name, reason: "G.R. No. is missing" });
         continue;
       }
-      if (existingAdmNos.has(admNo.toLowerCase())) {
-        skipped.push({ name, reason: "G.R. No. already exists" });
-        continue;
-      }
 
-      if (aadhar) {
-        if (!/^\d{12}$/.test(aadhar)) {
-          skipped.push({ name, reason: "Aadhar number must be a 12-digit number" });
-          continue;
-        }
-      }
+      const rawPrev =
+        row.previousFees ?? row.previousFee ?? (row as any).previous_fees;
+      const prevFees = rawPrev !== undefined ? Number(rawPrev) : 0;
+      const safePrevFees = isNaN(prevFees) ? 0 : prevFees;
 
       let parsedDob: Date | null = null;
       if (row.dateOfBirth) {
@@ -169,6 +166,84 @@ export async function POST(req: Request) {
         }
         parsedDob = dobRes.date;
       }
+
+      if (existingAdmNos.has(admNo.toLowerCase())) {
+        // If student exists, update their active session enrollment and demographics
+        try {
+          const existingStudent = await prisma.student.findUnique({
+            where: {
+              grNo_organizationId: {
+                grNo: admNo,
+                organizationId: orgId,
+              },
+            },
+            include: {
+              enrollments: {
+                where: { academicSessionId: activeSession.id },
+                orderBy: { updatedAt: "desc" },
+                take: 1,
+              },
+            },
+          });
+
+          if (existingStudent && existingStudent.enrollments.length > 0) {
+            const enrollment = existingStudent.enrollments[0];
+            await prisma.studentEnrollment.update({
+              where: { id: enrollment.id },
+              data: {
+                previousFees: safePrevFees,
+                ...(row.totalFeesAssigned !== undefined
+                  ? { totalFeesAssigned: Number(row.totalFeesAssigned || 0) }
+                  : {}),
+                ...(row.discount !== undefined
+                  ? { discount: Number(row.discount || 0) }
+                  : {}),
+              },
+            });
+
+            await prisma.student.update({
+              where: { id: existingStudent.id },
+              data: {
+                ...(name ? { name } : {}),
+                ...(row.rollNumber
+                  ? { rollNumber: row.rollNumber.toString() }
+                  : {}),
+                ...(parsedDob ? { dateOfBirth: parsedDob } : {}),
+                ...(row.gender ? { gender: row.gender } : {}),
+                ...(aadhar ? { aadharNo: aadhar } : {}),
+                ...(row.contactNumber
+                  ? { contactNumber: row.contactNumber.toString() }
+                  : {}),
+                ...(row.email ? { email: row.email } : {}),
+                ...(row.address ? { address: row.address } : {}),
+              },
+            });
+
+            updated++;
+            continue;
+          } else {
+            skipped.push({
+              name,
+              reason: "G.R. No. already exists in a different academic session",
+            });
+            continue;
+          }
+        } catch (err: any) {
+          skipped.push({
+            name,
+            reason: err.message || "Failed to update existing student record",
+          });
+          continue;
+        }
+      }
+
+      if (aadhar) {
+        if (!/^\d{12}$/.test(aadhar)) {
+          skipped.push({ name, reason: "Aadhar number must be a 12-digit number" });
+          continue;
+        }
+      }
+
 
       // Resolve class
       let cls = classMap.get(className?.toLowerCase() || "");
@@ -237,52 +312,61 @@ export async function POST(req: Request) {
 
       // Create student + enrollment in a transaction
       try {
-        await prisma.$transaction(async (tx) => {
-          const student = await tx.student.create({
-            data: {
-              grNo: admNo,
-              name,
-              rollNumber: row.rollNumber ? row.rollNumber.toString() : null,
-              dateOfBirth: parsedDob,
-              gender: row.gender || null,
-              placeOfBirth: row.placeOfBirth || null,
-              aadharNo: aadhar || null,
-              lastSchoolAttended: row.lastSchoolAttended || null,
-              religion: row.religion || null,
-              caste: row.caste || null,
-              subCaste: row.subCaste || null,
-              nationality: row.nationality || null,
-              fatherName: row.fatherName || null,
-              fatherQualification: row.fatherQualification || null,
-              fatherOccupation: row.fatherOccupation || null,
-              motherName: row.motherName || null,
-              motherQualification: row.motherQualification || null,
-              motherOccupation: row.motherOccupation || null,
-              contactNumber: row.contactNumber ? row.contactNumber.toString() : null,
-              telNo: row.telNo ? row.telNo.toString() : null,
-              email: row.email || null,
-              address: row.address || null,
-              receivedApplicationOf: row.receivedApplicationOf || null,
-              organizationId: orgId,
-            },
-          });
+        await prisma.$transaction(
+          async (tx) => {
+            const student = await tx.student.create({
+              data: {
+                grNo: admNo,
+                name,
+                rollNumber: row.rollNumber ? row.rollNumber.toString() : null,
+                dateOfBirth: parsedDob,
+                gender: row.gender || null,
+                placeOfBirth: row.placeOfBirth || null,
+                aadharNo: aadhar || null,
+                lastSchoolAttended: row.lastSchoolAttended || null,
+                religion: row.religion || null,
+                caste: row.caste || null,
+                subCaste: row.subCaste || null,
+                nationality: row.nationality || null,
+                fatherName: row.fatherName || null,
+                fatherQualification: row.fatherQualification || null,
+                fatherOccupation: row.fatherOccupation || null,
+                motherName: row.motherName || null,
+                motherQualification: row.motherQualification || null,
+                motherOccupation: row.motherOccupation || null,
+                contactNumber: row.contactNumber ? row.contactNumber.toString() : null,
+                telNo: row.telNo ? row.telNo.toString() : null,
+                email: row.email || null,
+                address: row.address || null,
+                receivedApplicationOf: row.receivedApplicationOf || null,
+                organizationId: orgId,
+              },
+            });
 
-          await tx.studentEnrollment.create({
-            data: {
-              studentId: student.id,
-              classId: cls.id,
-              divisionId: div.id,
-              academicSessionId: activeSession.id,
-              totalFeesAssigned: row.totalFeesAssigned || 0,
-              discount: row.discount || 0,
-              totalPaid: row.totalPaid || 0,
-              status: EnrollmentStatus.ACTIVE,
-              organizationId: orgId,
-            },
-          });
+            const prevFees = Number(
+              row.previousFees ?? row.previousFee ?? (row as any).previous_fees ?? 0
+            );
 
-          await OrganizationService.adjustStudentCount(tx, orgId, 1);
-        });
+            await tx.studentEnrollment.create({
+              data: {
+                studentId: student.id,
+                classId: cls.id,
+                divisionId: div.id,
+                academicSessionId: activeSession.id,
+                totalFeesAssigned: Number(row.totalFeesAssigned || 0),
+                previousFees: isNaN(prevFees) ? 0 : prevFees,
+                discount: Number(row.discount || 0),
+                totalPaid: Number(row.totalPaid || 0),
+                status: EnrollmentStatus.ACTIVE,
+                organizationId: orgId,
+              },
+            });
+          },
+          {
+            maxWait: 15000,
+            timeout: 30000,
+          },
+        );
 
         existingAdmNos.add(admNo.toLowerCase());
         created++;
@@ -291,7 +375,16 @@ export async function POST(req: Request) {
       }
     }
 
-    return NextResponse.json({ created, skipped });
+    // Adjust student count ONCE for the entire batch to eliminate row lock contention
+    if (created > 0) {
+      try {
+        await OrganizationService.adjustStudentCount(prisma, orgId, created);
+      } catch (countErr) {
+        console.error("Failed to adjust organization student count after bulk import:", countErr);
+      }
+    }
+
+    return NextResponse.json({ created, updated, skipped });
   } catch (error: any) {
     return NextResponse.json(
       { error: error.message || "Failed to import students" },
